@@ -145,8 +145,9 @@ require_once get_template_directory() . '/inc/lp2m/class-reward-receiver.php';
 /**
  * LP2M Reward Report — laporan pengajuan Reward Jurnal untuk dashboard SPA.
  *
- * GET /lp2m/v1/reward-jurnal/report (JSON) + /report/pdf (binary PDF via FPDF),
- * keduanya admin-only. Dipakai halaman Laporan Reward Jurnal di dashboard SPA.
+ * GET /lp2m/v1/reward-jurnal/report (JSON, admin-only) — dipakai halaman Laporan
+ * Reward Jurnal di dashboard SPA. Export Excel dilakukan di browser (SheetJS)
+ * karena data pengajuan multi-baris (beberapa artikel/buku/HAKI/seminar).
  */
 require_once get_template_directory() . '/inc/lp2m/reward-report.php';
 
