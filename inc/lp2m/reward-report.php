@@ -84,6 +84,17 @@ function itsi_reward_report_jenis_label( string $jenis ): string {
 function itsi_reward_report_judul( int $post_id, string $jenis ): string {
 	switch ( $jenis ) {
 		case 'artikel':
+			// Multi-artikel (repeater) — data lama otomatis jadi satu baris.
+			$items  = function_exists( 'itsi_reward_get_artikel_items' ) ? itsi_reward_get_artikel_items( $post_id ) : array();
+			$titles = array();
+			foreach ( $items as $item ) {
+				if ( '' !== (string) ( $item['judul'] ?? '' ) ) {
+					$titles[] = (string) $item['judul'];
+				}
+			}
+			if ( ! empty( $titles ) ) {
+				return implode( '; ', $titles );
+			}
 			return (string) get_post_meta( $post_id, 'judul_artikel', true );
 		case 'buku':
 			return (string) get_post_meta( $post_id, 'judul_buku', true );
@@ -112,6 +123,12 @@ function itsi_reward_report_judul( int $post_id, string $jenis ): string {
  */
 function itsi_reward_report_url( int $post_id, string $jenis ): string {
 	if ( 'artikel' === $jenis ) {
+		$items = function_exists( 'itsi_reward_get_artikel_items' ) ? itsi_reward_get_artikel_items( $post_id ) : array();
+		foreach ( $items as $item ) {
+			if ( '' !== (string) ( $item['url'] ?? '' ) ) {
+				return (string) $item['url'];
+			}
+		}
 		return (string) get_post_meta( $post_id, 'url_artikel', true );
 	}
 	if ( 'buku' === $jenis ) {
