@@ -185,74 +185,59 @@ class ITSI_LP2M_Reward_Receiver {
 		}
 
 		// ── File upload (multipart/form-data) ──
+		// Tiap seksi (artikel/buku/haki/seminar) punya baris sendiri dengan file
+		// per baris: `{seksi}_files[i][slot][]`. Klien lama yang masih mengirim
+		// field datar (judul_buku + cover_depan_buku, dst) tetap didukung.
 		$files   = $request->get_file_params();
-		$uploads = array(); // key => array of attachment IDs (atau WP_Error).
+		$uploads = array();
 		$nama    = (string) ( $params['nama_dosen'] ?? '' );
 		$config  = $this->file_fields();
 
-		// File selain artikel (buku / HAKI / seminar) — pola lama.
-		foreach ( $config as $key => $cfg ) {
-			if ( in_array( $key, $this->artikel_file_keys(), true ) ) {
-				continue;
-			}
-			$entries = $this->normalize_files( $files, $key );
-			if ( empty( $entries ) ) {
-				continue;
-			}
-			$ids = $this->upload_entries( $entries, $cfg, $nama, $errors, $key );
-			if ( ! empty( $ids ) ) {
-				$uploads[ $key ] = $ids;
-			}
-		}
+		foreach ( itsi_reward_sections() as $kind => $section ) {
+			$rows           = is_array( $params[ $kind ] ?? null ) ? $params[ $kind ] : array();
+			$uploads[ $kind ] = array();
 
-		// File artikel: per baris (artikel_files[i][artikel|proposal|bukti]).
-		$uploads['artikel'] = array();
-		if ( 'multi' === ( $params['artikel_format'] ?? 'legacy' ) && ! empty( $params['artikel'] ) ) {
-			$tree = $this->reshape_files( $files['artikel_files'] ?? array() );
-			foreach ( array_keys( $params['artikel'] ) as $i ) {
-				$node = is_array( $tree[ $i ] ?? null ) ? $tree[ $i ] : array();
-				$row  = array(
-					'file_artikel'          => $this->upload_entries( $this->file_entry_list( $node['artikel'] ?? array() ), $config['file_artikel'], $nama, $errors, 'artikel.' . $i . '.file_artikel' ),
-					'file_proposal_artikel' => $this->upload_entries( $this->file_entry_list( $node['proposal'] ?? array() ), $config['file_proposal_artikel'], $nama, $errors, 'artikel.' . $i . '.file_proposal_artikel' ),
-					'bukti_bayar'           => $this->upload_entries( $this->file_entry_list( $node['bukti'] ?? array() ), $config['bukti_bayar'], $nama, $errors, 'artikel.' . $i . '.bukti_bayar', 1 ),
-				);
-
-				// File wajib per baris artikel.
-				if ( empty( $row['file_artikel'] ) && empty( $errors[ 'artikel.' . $i . '.file_artikel' ] ) ) {
-					$errors[ 'artikel.' . $i . '.file_artikel' ] = $config['file_artikel']['label'] . ' wajib diunggah.';
+			if ( 'multi' === ( $params[ $kind . '_format' ] ?? 'legacy' ) && ! empty( $rows ) ) {
+				$tree = $this->reshape_files( $files[ $kind . '_files' ] ?? array() );
+				foreach ( array_keys( $rows ) as $i ) {
+					$node = is_array( $tree[ $i ] ?? null ) ? $tree[ $i ] : array();
+					$row  = array();
+					foreach ( (array) $section['slots'] as $file_key => $slot ) {
+						$max             = ( 'bukti' === $slot ) ? 1 : null;
+						$row[ $file_key ] = $this->upload_entries(
+							$this->file_entry_list( $node[ $slot ] ?? array() ),
+							$config[ $file_key ],
+							$nama,
+							$errors,
+							$kind . '.' . $i . '.' . $file_key,
+							$max
+						);
+					}
+					foreach ( (array) $section['required_files'] as $req ) {
+						if ( empty( $row[ $req ] ) && empty( $errors[ $kind . '.' . $i . '.' . $req ] ) ) {
+							$errors[ $kind . '.' . $i . '.' . $req ] = $config[ $req ]['label'] . ' wajib diunggah.';
+						}
+					}
+					$uploads[ $kind ][ $i ] = $row;
 				}
-				if ( empty( $row['file_proposal_artikel'] ) && empty( $errors[ 'artikel.' . $i . '.file_proposal_artikel' ] ) ) {
-					$errors[ 'artikel.' . $i . '.file_proposal_artikel' ] = $config['file_proposal_artikel']['label'] . ' wajib diunggah.';
+			} else {
+				// Klien lama: file flat di level atas (hanya untuk seksi terisi).
+				foreach ( (array) $section['files'] as $file_key ) {
+					$entries = $this->normalize_files( $files, $file_key );
+					if ( empty( $entries ) ) {
+						continue;
+					}
+					$ids = $this->upload_entries( $entries, $config[ $file_key ], $nama, $errors, $file_key );
+					if ( ! empty( $ids ) ) {
+						$uploads[ $file_key ] = $ids;
+					}
 				}
-
-				$uploads['artikel'][ $i ] = $row;
-			}
-		} else {
-			// Klien lama: file artikel flat (file_artikel[], file_proposal_artikel[]).
-			foreach ( $this->artikel_file_keys() as $key ) {
-				$entries = $this->normalize_files( $files, $key );
-				if ( empty( $entries ) ) {
-					continue;
-				}
-				$ids = $this->upload_entries( $entries, $config[ $key ], $nama, $errors, $key );
-				if ( ! empty( $ids ) ) {
-					$uploads[ $key ] = $ids;
-				}
-			}
-		}
-
-		// File wajib bagian lain (kecuali bukti bayar & seluruh bagian seminar).
-		$required_files = array( 'cover_depan_buku', 'halaman_isbn', 'sertifikat_haki' );
-		foreach ( $required_files as $req ) {
-			if ( empty( $uploads[ $req ] ) ) {
-				$errors[ $req ] = $config[ $req ]['label'] . ' wajib diunggah.';
-			}
-		}
-		if ( 'multi' !== ( $params['artikel_format'] ?? 'legacy' ) ) {
-			// Klien lama: file artikel wajib di level atas.
-			foreach ( array( 'file_artikel', 'file_proposal_artikel' ) as $req ) {
-				if ( empty( $uploads[ $req ] ) ) {
-					$errors[ $req ] = $config[ $req ]['label'] . ' wajib diunggah.';
+				if ( ! empty( $rows ) ) {
+					foreach ( (array) $section['required_files'] as $req ) {
+						if ( empty( $uploads[ $req ] ) && empty( $errors[ $req ] ) ) {
+							$errors[ $req ] = $config[ $req ]['label'] . ' wajib diunggah.';
+						}
+					}
 				}
 			}
 		}
@@ -305,38 +290,60 @@ class ITSI_LP2M_Reward_Receiver {
 		$jenis = isset( $params['jenis_reward'] ) ? sanitize_text_field( $params['jenis_reward'] ) : '';
 		$out['jenis_reward'] = in_array( $jenis, self::JENIS_REWARD, true ) ? $jenis : '';
 
-		// ── Artikel / Jurnal: array multi-baris (repeater) ──
-		// Format baru: artikel[i][judul|url|kategori_jurnal_id|kategori_jurnal_new].
-		$out['artikel']         = array();
-		$out['artikel_format']  = 'legacy';
-		if ( isset( $params['artikel'] ) && is_array( $params['artikel'] ) ) {
-			$out['artikel_format'] = 'multi';
-			foreach ( $params['artikel'] as $row ) {
-				if ( ! is_array( $row ) ) {
-					continue;
-				}
-				$item = array(
-					'judul'                => isset( $row['judul'] ) && is_string( $row['judul'] ) ? sanitize_text_field( $row['judul'] ) : '',
-					'url'                  => isset( $row['url'] ) && is_string( $row['url'] ) ? esc_url_raw( $row['url'] ) : '',
-					'kategori_jurnal_id'   => isset( $row['kategori_jurnal_id'] ) ? absint( $row['kategori_jurnal_id'] ) : 0,
-					'kategori_jurnal_new'  => isset( $row['kategori_jurnal_new'] ) && is_string( $row['kategori_jurnal_new'] ) ? sanitize_text_field( $row['kategori_jurnal_new'] ) : '',
-				);
-				// Baris kosong (ditinggal dari repeater) tidak ikut divalidasi/disimpan.
-				if ( '' === $item['judul'] && '' === $item['url'] && 0 === $item['kategori_jurnal_id'] && '' === $item['kategori_jurnal_new'] ) {
-					continue;
-				}
-				$out['artikel'][] = $item;
-			}
-		}
+		// ── Baris per seksi (artikel/buku/haki/seminar) ──
+		// Format baru: {seksi}[i][teks|{tax}_id|{tax}_new]. Klien lama yang masih
+		// mengirim satu baris di field datar dibungkus menjadi satu baris.
+		foreach ( itsi_reward_sections() as $kind => $section ) {
+			$tax                    = (string) $section['taxonomy'];
+			$out[ $kind ]           = array();
+			$out[ $kind . '_format' ] = 'legacy';
 
-		// Klien lama: satu artikel di field datar → bungkus jadi satu baris.
-		if ( empty( $out['artikel'] ) && ( '' !== $out['judul_artikel'] || '' !== $out['url_artikel'] ) ) {
-			$out['artikel'][] = array(
-				'judul'               => $out['judul_artikel'],
-				'url'                 => $out['url_artikel'],
-				'kategori_jurnal_id'  => (int) $out['kategori_jurnal_id'],
-				'kategori_jurnal_new' => (string) $out['kategori_jurnal_new'],
-			);
+			if ( isset( $params[ $kind ] ) && is_array( $params[ $kind ] ) ) {
+				$out[ $kind . '_format' ] = 'multi';
+				foreach ( $params[ $kind ] as $row ) {
+					if ( ! is_array( $row ) ) {
+						continue;
+					}
+					$item = array();
+					foreach ( (array) $section['text'] as $item_key => $legacy_key ) {
+						$value            = isset( $row[ $item_key ] ) && is_string( $row[ $item_key ] ) ? $row[ $item_key ] : '';
+						$item[ $item_key ] = ( 'url' === $item_key ) ? esc_url_raw( $value ) : sanitize_text_field( $value );
+					}
+					$item[ $tax . '_id' ]  = isset( $row[ $tax . '_id' ] ) ? absint( $row[ $tax . '_id' ] ) : 0;
+					$item[ $tax . '_new' ] = isset( $row[ $tax . '_new' ] ) && is_string( $row[ $tax . '_new' ] ) ? sanitize_text_field( $row[ $tax . '_new' ] ) : '';
+
+					// Baris kosong (ditinggal dari repeater) tidak ikut disimpan.
+					$blank = true;
+					foreach ( array_keys( (array) $section['text'] ) as $item_key ) {
+						if ( '' !== (string) $item[ $item_key ] ) {
+							$blank = false;
+							break;
+						}
+					}
+					if ( $blank && 0 === $item[ $tax . '_id' ] && '' === $item[ $tax . '_new' ] ) {
+						continue;
+					}
+					$out[ $kind ][] = $item;
+				}
+			}
+
+			// Klien lama: satu baris di field datar.
+			if ( empty( $out[ $kind ] ) ) {
+				$legacy = array();
+				$filled = false;
+				foreach ( (array) $section['text'] as $item_key => $legacy_key ) {
+					$value               = (string) ( $out[ $legacy_key ] ?? '' );
+					$legacy[ $item_key ] = $value;
+					if ( '' !== $value ) {
+						$filled = true;
+					}
+				}
+				$legacy[ $tax . '_id' ]  = (int) ( $out[ $tax . '_id' ] ?? 0 );
+				$legacy[ $tax . '_new' ] = (string) ( $out[ $tax . '_new' ] ?? '' );
+				if ( $filled || $legacy[ $tax . '_id' ] > 0 || '' !== $legacy[ $tax . '_new' ] ) {
+					$out[ $kind ][] = $legacy;
+				}
+			}
 		}
 
 		return $out;
@@ -344,18 +351,6 @@ class ITSI_LP2M_Reward_Receiver {
 
 	private function validate( array $params ): array {
 		$errors = array();
-
-		// Kategori wajib: terima ID taxonomy ATAU nama baru yang diketik manual.
-		$kat_pairs = array(
-			'kategori_buku'    => array( $params['kategori_buku_id'] ?? 0, $params['kategori_buku_new'] ?? '' ),
-			'kategori_haki'    => array( $params['kategori_haki_id'] ?? 0, $params['kategori_haki_new'] ?? '' ),
-			//'kategori_seminar' => opsional.
-		);
-		foreach ( $kat_pairs as $base => $pair ) {
-			if ( empty( $pair[0] ) && '' === trim( (string) $pair[1] ) ) {
-				$errors[ $base . '_id' ] = 'Kategori ' . str_replace( 'kategori_', '', $base ) . ' wajib dipilih atau diisi.';
-			}
-		}
 
 		// Data diri (wajib).
 		if ( '' === $params['nama_dosen'] ) {
@@ -365,37 +360,36 @@ class ITSI_LP2M_Reward_Receiver {
 			$errors['no_whatsapp'] = 'Nomor HP / WhatsApp wajib diisi.';
 		}
 
-		// Artikel / Jurnal (wajib, boleh lebih dari satu baris).
-		$artikel = is_array( $params['artikel'] ?? null ) ? $params['artikel'] : array();
-		if ( empty( $artikel ) ) {
-			$errors['artikel'] = 'Minimal satu artikel / jurnal wajib diisi.';
-		} elseif ( count( $artikel ) > itsi_reward_max_artikel() ) {
-			$errors['artikel'] = 'Maksimal ' . itsi_reward_max_artikel() . ' artikel per pengajuan.';
-		} else {
-			foreach ( $artikel as $i => $item ) {
-				if ( '' === $item['judul'] ) {
-					$errors[ 'artikel.' . $i . '.judul' ] = 'Judul artikel wajib diisi.';
+		// Baris per seksi: jumlah, teks wajib, dan kategori wajib per baris.
+		$max = itsi_reward_max_items();
+		foreach ( itsi_reward_sections() as $kind => $section ) {
+			$rows = is_array( $params[ $kind ] ?? null ) ? $params[ $kind ] : array();
+			$tax  = (string) $section['taxonomy'];
+
+			if ( ! empty( $section['required'] ) && empty( $rows ) ) {
+				$errors[ $kind ] = 'Minimal satu ' . strtolower( (string) $section['label'] ) . ' wajib diisi.';
+				continue;
+			}
+			if ( count( $rows ) > $max ) {
+				$errors[ $kind ] = 'Maksimal ' . $max . ' ' . strtolower( (string) $section['label'] ) . ' per pengajuan.';
+				continue;
+			}
+
+			foreach ( $rows as $i => $item ) {
+				foreach ( (array) $section['required_text'] as $item_key => $label ) {
+					if ( '' === (string) ( $item[ $item_key ] ?? '' ) ) {
+						$errors[ $kind . '.' . $i . '.' . $item_key ] = $label . ' wajib diisi.';
+					}
 				}
-				if ( '' === $item['url'] ) {
-					$errors[ 'artikel.' . $i . '.url' ] = 'URL artikel wajib diisi.';
-				}
-				if ( empty( $item['kategori_jurnal_id'] ) && '' === trim( (string) $item['kategori_jurnal_new'] ) ) {
-					$errors[ 'artikel.' . $i . '.kategori_jurnal_id' ] = 'Kategori jurnal wajib dipilih atau diisi.';
+				// Kategori wajib untuk artikel/buku/haki (seminar opsional).
+				if ( ! empty( $section['required'] )
+					&& empty( $item[ $tax . '_id' ] )
+					&& '' === trim( (string) ( $item[ $tax . '_new' ] ?? '' ) ) ) {
+					$errors[ $kind . '.' . $i . '.' . $tax . '_id' ] = 'Kategori ' . str_replace( 'kategori_', '', $tax ) . ' wajib dipilih atau diisi.';
 				}
 			}
 		}
 
-		// Buku (wajib).
-		if ( '' === $params['judul_buku'] ) { $errors['judul_buku'] = 'Judul buku wajib diisi.'; }
-		if ( '' === $params['url_buku'] ) { $errors['url_buku'] = 'URL buku wajib diisi.'; }
-		// (dicek via $kat_pairs)
-
-		// HAKI (wajib).
-		if ( '' === $params['judul_haki'] ) { $errors['judul_haki'] = 'Judul HAKI wajib diisi.'; }
-		if ( '' === $params['nomor_dokumen_haki'] ) { $errors['nomor_dokumen_haki'] = 'Nomor dokumen/sertifikat HAKI wajib diisi.'; }
-		// (dicek via $kat_pairs)
-
-		// Seminar = opsional (tidak ada field wajib).
 
 		return $errors;
 	}
@@ -448,11 +442,6 @@ class ITSI_LP2M_Reward_Receiver {
 		}
 
 		return array();
-	}
-
-	/** Key file yang menempel per baris artikel. */
-	private function artikel_file_keys(): array {
-		return array( 'file_artikel', 'file_proposal_artikel', 'bukti_bayar' );
 	}
 
 	/**
@@ -674,34 +663,17 @@ class ITSI_LP2M_Reward_Receiver {
 	 * selector jenis). Prioritas: artikel → buku → HAKI → seminar.
 	 */
 	private function derive_jenis( array $params ): string {
-		$judul_artikel = '';
-		if ( ! empty( $params['artikel'] ) && is_array( $params['artikel'] ) ) {
-			foreach ( $params['artikel'] as $item ) {
-				if ( '' !== (string) ( $item['judul'] ?? '' ) ) {
-					$judul_artikel = (string) $item['judul'];
-					break;
+		// Jenis = seksi pertama yang punya baris terisi (artikel → buku → HAKI →
+		// seminar). Dipakai hanya sebagai label/filter admin.
+		foreach ( itsi_reward_section_kinds() as $kind ) {
+			$section = itsi_reward_section( $kind );
+			foreach ( (array) ( $params[ $kind ] ?? array() ) as $row ) {
+				foreach ( array_keys( (array) $section['text'] ) as $item_key ) {
+					if ( '' !== trim( (string) ( $row[ $item_key ] ?? '' ) ) ) {
+						return $kind;
+					}
 				}
 			}
-		}
-		if ( '' === $judul_artikel ) {
-			$judul_artikel = (string) ( $params['judul_artikel'] ?? '' );
-		}
-		$judul_buku    = (string) ( $params['judul_buku'] ?? '' );
-		$judul_haki    = (string) ( $params['judul_haki'] ?? '' );
-		$penyel        = (string) ( $params['penyelenggara_seminar'] ?? '' );
-		$judul_paper   = (string) ( $params['judul_paper_seminar'] ?? '' );
-
-		if ( '' !== $judul_artikel ) {
-			return 'artikel';
-		}
-		if ( '' !== $judul_buku ) {
-			return 'buku';
-		}
-		if ( '' !== $judul_haki ) {
-			return 'haki';
-		}
-		if ( '' !== $penyel || '' !== $judul_paper ) {
-			return 'seminar';
 		}
 		return '';
 	}
@@ -709,44 +681,38 @@ class ITSI_LP2M_Reward_Receiver {
 	private function save_submission( array $params, array $uploads ): int|\WP_Error {
 		$jenis = $this->derive_jenis( $params );
 
-		// Kategori diketik manual (nama baru) → resolve ke term id.
-		// Idempotent: nama yang sudah ada (slug sama) dipakai, jangan diduplikat.
-		// (kategori_jurnal di-resolve per baris artikel di bawah.)
-		foreach ( array( 'kategori_buku', 'kategori_haki', 'kategori_seminar' ) as $tax ) {
-			$new_name = trim( (string) ( $params[ $tax . '_new' ] ?? '' ) );
-			if ( '' === $new_name || ( $params[ $tax . '_id' ] ?? 0 ) > 0 ) {
-				continue;
-			}
-			$params[ $tax . '_id' ] = $this->resolve_term_id( $new_name, $tax );
-		}
+		// ── Baris per seksi: resolve kategori manual + tempel file per baris ──
+		$section_items = array();
+		foreach ( itsi_reward_sections() as $kind => $section ) {
+			$tax   = (string) $section['taxonomy'];
+			$items = array();
 
-		// ── Artikel / Jurnal: baris + file per baris ──
-		$artikel_items = array();
-		foreach ( (array) ( $params['artikel'] ?? array() ) as $i => $row ) {
-			$term_id  = (int) ( $row['kategori_jurnal_id'] ?? 0 );
-			$new_name = trim( (string) ( $row['kategori_jurnal_new'] ?? '' ) );
-			if ( $term_id <= 0 && '' !== $new_name ) {
-				$term_id = $this->resolve_term_id( $new_name, 'kategori_jurnal' );
-			}
+			foreach ( (array) ( $params[ $kind ] ?? array() ) as $i => $row ) {
+				$item = array();
 
-			$row_uploads = is_array( $uploads['artikel'][ $i ] ?? null ) ? $uploads['artikel'][ $i ] : array();
-
-			$artikel_items[] = array(
-				'judul'                 => (string) ( $row['judul'] ?? '' ),
-				'url'                   => (string) ( $row['url'] ?? '' ),
-				'kategori_jurnal_id'    => $term_id,
-				'file_artikel'          => $row_uploads['file_artikel'] ?? array(),
-				'file_proposal_artikel' => $row_uploads['file_proposal_artikel'] ?? array(),
-				'bukti_bayar'           => $row_uploads['bukti_bayar'] ?? array(),
-			);
-		}
-		// Klien lama: file flat di level atas → tempel ke baris pertama.
-		if ( ! empty( $artikel_items ) && empty( $uploads['artikel'] ) ) {
-			foreach ( $this->artikel_file_keys() as $key ) {
-				if ( ! empty( $uploads[ $key ] ) ) {
-					$artikel_items[0][ $key ] = $uploads[ $key ];
+				// Teks baris.
+				foreach ( array_keys( (array) $section['text'] ) as $item_key ) {
+					$item[ $item_key ] = (string) ( $row[ $item_key ] ?? '' );
 				}
+
+				// Kategori: term id, atau nama baru yang diketik manual.
+				$term_id  = (int) ( $row[ $tax . '_id' ] ?? 0 );
+				$new_name = trim( (string) ( $row[ $tax . '_new' ] ?? '' ) );
+				if ( $term_id <= 0 && '' !== $new_name ) {
+					$term_id = $this->resolve_term_id( $new_name, $tax );
+				}
+				$item[ $tax . '_id' ] = $term_id;
+
+				// File baris (multi) atau file flat klien lama (baris pertama).
+				$row_uploads = is_array( $uploads[ $kind ][ $i ] ?? null ) ? $uploads[ $kind ][ $i ] : array();
+				foreach ( (array) $section['files'] as $file_key ) {
+					$item[ $file_key ] = $row_uploads[ $file_key ] ?? ( ! empty( $uploads[ $file_key ] ) ? $uploads[ $file_key ] : array() );
+				}
+
+				$items[] = $item;
 			}
+
+			$section_items[ $kind ] = $items;
 		}
 
 		$title = trim( 'Pengajuan Reward — ' . $params['nama_dosen'] );
@@ -762,43 +728,20 @@ class ITSI_LP2M_Reward_Receiver {
 			return is_wp_error( $post_id ) ? $post_id : new \WP_Error( 'save_failed', 'Gagal membuat data.' );
 		}
 
-		// Teks & URL (artikel ditangani itsi_reward_set_artikel_items).
-		foreach ( array( 'nama_dosen', 'no_whatsapp', 'judul_buku', 'url_buku', 'judul_haki', 'nomor_dokumen_haki', 'penyelenggara_seminar', 'judul_paper_seminar' ) as $k ) {
-			if ( '' !== $params[ $k ] ) {
-				update_post_meta( $post_id, $k, $params[ $k ] );
+		// Teks data diri (seksi ditangani itsi_reward_set_items).
+		foreach ( array( 'nama_dosen', 'no_whatsapp' ) as $k ) {
+			if ( '' !== (string) ( $params[ $k ] ?? '' ) ) {
+				update_post_meta( $post_id, $k, (string) $params[ $k ] );
 			}
 		}
 		update_post_meta( $post_id, 'jenis_reward', $jenis );
 		update_post_meta( $post_id, '_status', 'submitted' );
 		update_post_meta( $post_id, '_reg_no', 'RW' . current_time( 'YmdHis' ) );
 
-		// Artikel / Jurnal: array multi-baris + sinkron meta datar baris pertama
-		// (judul_artikel, url_artikel, file_artikel(_ids), …) & term kategori jurnal.
-		itsi_reward_set_artikel_items( (int) $post_id, $artikel_items );
-
-		// Taxonomy term (by ID) — kategori dinamis.
-		$tax_map = array(
-			'kategori_buku'     => $params['kategori_buku_id'] ?? 0,
-			'kategori_haki'     => $params['kategori_haki_id'] ?? 0,
-			'kategori_seminar'  => $params['kategori_seminar_id'] ?? 0,
-		);
-		foreach ( $tax_map as $tax => $term_id ) {
-			if ( $term_id > 0 ) {
-				wp_set_object_terms( $post_id, array( (int) $term_id ), $tax );
-			}
-		}
-
-		// File non-artikel → meta (key + _ids) via helper yang sama dengan REST/metabox.
-		foreach ( $uploads as $key => $ids ) {
-			if ( 'artikel' === $key || ! is_array( $ids ) ) {
-				continue;
-			}
-			if ( function_exists( 'itsi_reward_write_file_meta' ) ) {
-				itsi_reward_write_file_meta( $post_id, $key, $ids );
-			} else {
-				update_post_meta( $post_id, $key, (int) $ids[0] );
-				update_post_meta( $post_id, $key . '_ids', array_map( 'intval', $ids ) );
-			}
+		// Simpan tiap seksi: array multi-baris + sinkron meta datar baris pertama
+		// (judul_buku, cover_depan_buku(_ids), …) dan seluruh kategori sebagai term.
+		foreach ( $section_items as $kind => $items ) {
+			itsi_reward_set_items( $kind, (int) $post_id, $items );
 		}
 
 		return (int) $post_id;
@@ -847,31 +790,35 @@ class ITSI_LP2M_Reward_Receiver {
 			'No. WhatsApp: ' . $params['no_whatsapp'],
 			'Jenis Karya: ' . ( '' !== $jenis ? $jenis : '-' ),
 		);
-		if ( ! empty( $params['artikel'] ) && is_array( $params['artikel'] ) ) {
+		// Rincian judul per seksi (semua baris, bukan hanya baris pertama).
+		foreach ( itsi_reward_sections() as $kind => $section ) {
+			$rows = is_array( $params[ $kind ] ?? null ) ? $params[ $kind ] : array();
+			if ( empty( $rows ) ) {
+				continue;
+			}
 			$titles = array();
-			foreach ( $params['artikel'] as $item ) {
-				if ( '' !== (string) ( $item['judul'] ?? '' ) ) {
-					$titles[] = (string) $item['judul'];
+			foreach ( $rows as $row ) {
+				$title = '';
+				foreach ( array_keys( (array) $section['text'] ) as $item_key ) {
+					$value = trim( (string) ( $row[ $item_key ] ?? '' ) );
+					if ( '' !== $value ) {
+						$title = $value;
+						break;
+					}
+				}
+				if ( '' !== $title ) {
+					$titles[] = $title;
 				}
 			}
-			if ( ! empty( $titles ) ) {
-				$lines[] = 'Artikel / Jurnal (' . count( $titles ) . '):';
-				foreach ( $titles as $n => $t ) {
-					$lines[] = '  ' . ( $n + 1 ) . '. ' . $t;
-				}
+			if ( empty( $titles ) ) {
+				continue;
 			}
-		} elseif ( '' !== $params['judul_artikel'] ) {
-			$lines[] = 'Judul Artikel: ' . $params['judul_artikel'];
+			$lines[] = $section['label'] . ' (' . count( $titles ) . '):';
+			foreach ( $titles as $n => $t ) {
+				$lines[] = '  ' . ( $n + 1 ) . '. ' . $t;
+			}
 		}
-		if ( '' !== $params['judul_buku'] ) {
-			$lines[] = 'Judul Buku: ' . $params['judul_buku'];
-		}
-		if ( '' !== $params['judul_haki'] ) {
-			$lines[] = 'Judul HAKI: ' . $params['judul_haki'];
-		}
-		if ( '' !== $params['judul_paper_seminar'] ) {
-			$lines[] = 'Judul Paper: ' . $params['judul_paper_seminar'];
-		}
+
 		$lines[] = '';
 		$lines[] = 'Lihat di admin: ' . admin_url( 'post.php?post=' . $post_id . '&action=edit' );
 

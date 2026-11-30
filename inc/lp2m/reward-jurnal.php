@@ -8,15 +8,15 @@
  *
  * Field yang didukung (terbagi 5 tab di metabox):
  *   Data Diri       : jenis_reward, nama_dosen, no_whatsapp
- *   Artikel/Jurnal  : artikel_items[] (REPEATER — boleh lebih dari satu artikel).
- *                     Tiap baris: judul, url, kategori_jurnal_id,
- *                     file_artikel (≤5 PDF), file_proposal_artikel (≤5 PDF),
- *                     bukti_bayar (opsional).
- *   Buku            : judul_buku, url_buku, kategori_buku, cover_depan_buku,
- *                     halaman_isbn, bukti_bayar_buku
- *   HAKI            : judul_haki, nomor_dokumen_haki, kategori_haki, sertifikat_haki
- *   Seminar         : penyelenggara_seminar, judul_paper_seminar, kategori_seminar,
- *                     sertifikat_pemateri, dokumentasi_seminar
+ *   Artikel/Jurnal  : artikel_items[]   (REPEATER — boleh lebih dari satu)
+ *   Buku            : buku_items[]      (REPEATER)
+ *   HAKI            : haki_items[]      (REPEATER)
+ *   Seminar         : seminar_items[]   (REPEATER, opsional)
+ *
+ * Tiap baris menyimpan teks + kategori (term taxonomy) + file. Definisi kolom
+ * per seksi ada di itsi_reward_sections() (meta, taxonomy, peta teks, daftar
+ * file, field wajib) sehingga metabox, receiver, REST, dan laporan memakai satu
+ * sumber konfigurasi.
  *
  * KOMPATIBILITAS DATA LAMA: pengajuan lama hanya punya SATU artikel dan disimpan
  * sebagai meta datar (judul_artikel, url_artikel, file_artikel, file_artikel_ids,
@@ -66,79 +66,129 @@ add_action( 'typerocket_loaded', function () {
 					. '</div>'
 				) );
 
-				/* ─── TAB 2: Artikel / Jurnal (REPEATER) ─── */
-				// Pengajuan lama menyimpan SATU artikel di meta datar. Seed repeater
+				/* ─── TAB 2-5: repeater per seksi karya ─── */
+
+				// Pengajuan lama menyimpan SATU baris di meta datar. Seed repeater
 				// dari data lama (sekali) agar admin melihat isinya dan tidak hilang
 				// saat menyimpan. Meta datar lama TIDAK dihapus.
-				if ( $post_id > 0 && ! metadata_exists( 'post', $post_id, 'artikel_items' ) ) {
-					$legacy_items = itsi_reward_get_artikel_items( $post_id );
-					if ( ! empty( $legacy_items ) ) {
-						update_post_meta( $post_id, 'artikel_items', $legacy_items );
+				foreach ( itsi_reward_section_kinds() as $kind ) {
+					$cfg = itsi_reward_section( $kind );
+					if ( $post_id > 0 && ! metadata_exists( 'post', $post_id, (string) $cfg['meta'] ) ) {
+						$legacy_items = itsi_reward_get_items( $kind, $post_id );
+						if ( ! empty( $legacy_items ) ) {
+							update_post_meta( $post_id, (string) $cfg['meta'], $legacy_items );
+						}
 					}
 				}
 
-				// Opsi kategori jurnal = term taxonomy (dinamis).
-				$kat_options = array( '— Pilih kategori —' => '' );
-				$kat_terms   = get_terms( array( 'taxonomy' => 'kategori_jurnal', 'hide_empty' => false ) );
-				if ( ! is_wp_error( $kat_terms ) ) {
-					foreach ( $kat_terms as $term ) {
-						$kat_options[ $term->name ] = (string) $term->term_id;
+				// Opsi kategori = term taxonomy dinamis.
+				$cat_opts = function ( string $tax ): array {
+					$opts  = array( '— Pilih kategori —' => '' );
+					$terms = get_terms( array( 'taxonomy' => $tax, 'hide_empty' => false ) );
+					if ( ! is_wp_error( $terms ) ) {
+						foreach ( $terms as $term ) {
+							$opts[ $term->name ] = (string) $term->term_id;
+						}
 					}
-				}
+					return $opts;
+				};
 
-				$artikel_repeater = $form->repeater( 'artikel_items' )
-					->setLabel( 'Daftar Artikel / Jurnal' )
-					->setHelp( 'Boleh lebih dari satu artikel — klik "Add New" untuk menambah baris. File bisa diganti dari sini (1 file per baris); unggahan multi-file (sampai 5 PDF) dilakukan dosen lewat formulir publik dan tetap tersimpan bila tidak diganti.' )
-					->setFields( array(
-						$form->text( 'judul' )->setLabel( 'Judul Artikel' )->setAttribute( 'placeholder', 'Judul lengkap artikel' ),
-						$form->text( 'url' )->setLabel( 'URL Artikel' )->setAttribute( 'placeholder', 'https://doi.org/...' ),
-						$form->select( 'kategori_jurnal_id' )->setLabel( 'Kategori Jurnal' )->setOptions( $kat_options )->setAttribute( 'style', 'width:100%' ),
-						$form->file( 'file_artikel' )->setLabel( 'File Artikel (1 file)' )->setHelp( 'PDF, maks 10 MB. Kosongkan bila tidak diganti.' ),
-						$form->file( 'file_proposal_artikel' )->setLabel( 'File Proposal Penelitian (1 file)' )->setHelp( 'PDF, maks 10 MB. Kosongkan bila tidak diganti.' ),
-						$form->file( 'bukti_bayar' )->setLabel( 'Bukti Bayar (opsional)' )->setHelp( 'PDF/gambar, maks 10 MB.' ),
-					) );
+				// Repeater satu seksi: teks/select/file dibangun dari daftar field.
+				$build_repeater = function ( string $kind, string $label, string $help, array $fields ) use ( $form, $cat_opts ) {
+					$built = array();
+					foreach ( $fields as $field ) {
+						list( $type, $name, $field_label, $placeholder ) = array_pad( $field, 4, '' );
+						if ( 'select' === $type ) {
+							$cfg     = itsi_reward_section( $kind );
+							$built[] = $form->select( $name )
+								->setLabel( $field_label )
+								->setOptions( $cat_opts( (string) $cfg['taxonomy'] ) )
+								->setAttribute( 'style', 'width:100%' );
+						} elseif ( 'file' === $type ) {
+							$built[] = $form->file( $name )
+								->setLabel( $field_label )
+								->setHelp( 'PDF/gambar, maks 10 MB. Kosongkan bila tidak diganti.' );
+						} else {
+							$built[] = $form->text( $name )
+								->setLabel( $field_label )
+								->setAttribute( 'placeholder', $placeholder );
+						}
+					}
 
+					return $form->repeater( itsi_reward_section( $kind )['meta'] )
+						->setLabel( $label )
+						->setHelp( $help )
+						->setFields( $built );
+				};
+
+				/* ─── TAB 2: Artikel / Jurnal ─── */
 				$tabs->tab( 'Artikel / Jurnal', 'dashicons-media-document', array(
-					'<div style="margin-bottom:1rem">' . $artikel_repeater . '</div>'
-					. itsi_reward_artikel_files_note( $post_id )
+					'<div style="margin-bottom:1rem">' . $build_repeater(
+						'artikel',
+						'Daftar Artikel / Jurnal',
+						'Boleh lebih dari satu artikel — klik "Add New" untuk menambah baris. File bisa diganti dari sini (1 file per baris); unggahan multi-file (sampai 5 PDF) dari formulir publik tetap tersimpan bila tidak diganti.',
+						array(
+							array( 'text', 'judul', 'Judul Artikel', 'Judul lengkap artikel' ),
+							array( 'text', 'url', 'URL Artikel', 'https://doi.org/...' ),
+							array( 'select', 'kategori_jurnal_id', 'Kategori Jurnal' ),
+							array( 'file', 'file_artikel', 'File Artikel (1 file)' ),
+							array( 'file', 'file_proposal_artikel', 'File Proposal Penelitian (1 file)' ),
+							array( 'file', 'bukti_bayar', 'Bukti Bayar (opsional)' ),
+						)
+					) . '</div>'
+					. itsi_reward_items_note( 'artikel', $post_id )
 				) );
 
 				/* ─── TAB 3: Buku ─── */
 				$tabs->tab( 'Buku', 'dashicons-book', array(
-					'<div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">'
-					. '<div>' . $form->text( 'judul_buku' )->setLabel( 'Judul Buku' )->setAttribute( 'placeholder', 'Judul lengkap buku' ) . '</div>'
-					. '<div>' . $form->text( 'url_buku' )->setLabel( 'URL Buku' )->setAttribute( 'placeholder', 'https://...' ) . '</div>'
-					. '</div>'
-					. '<div style="margin-top:1rem">' . $form->file( 'cover_depan_buku' )->setLabel( 'Cover Depan Buku' )
-						->setHelp( '1 file PDF, maks 10 MB.' ) . '</div>'
-					. '<div style="margin-top:1rem">' . $form->file( 'halaman_isbn' )->setLabel( 'Halaman ISBN' )
-						->setHelp( '1 file PDF atau gambar, maks 10 MB.' ) . '</div>'
-					. '<div style="margin-top:1rem">' . $form->file( 'bukti_bayar_buku' )->setLabel( 'Bukti Bayar Biaya Penerbitan Buku' )
-						->setHelp( 'PDF, maks 10 MB.' ) . '</div>'
+					'<div style="margin-bottom:1rem">' . $build_repeater(
+						'buku',
+						'Daftar Buku',
+						'Boleh lebih dari satu buku — klik "Add New" untuk menambah baris.',
+						array(
+							array( 'text', 'judul', 'Judul Buku', 'Judul lengkap buku' ),
+							array( 'text', 'url', 'URL Buku', 'https://...' ),
+							array( 'select', 'kategori_buku_id', 'Kategori Buku' ),
+							array( 'file', 'cover_depan_buku', 'Cover Depan Buku (1 file)' ),
+							array( 'file', 'halaman_isbn', 'Halaman ISBN (1 file)' ),
+							array( 'file', 'bukti_bayar_buku', 'Bukti Bayar Penerbitan (opsional)' ),
+						)
+					) . '</div>'
+					. itsi_reward_items_note( 'buku', $post_id )
 				) );
 
 				/* ─── TAB 4: HAKI ─── */
 				$tabs->tab( 'HAKI', 'dashicons-shield', array(
-					'<div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">'
-					. '<div>' . $form->text( 'judul_haki' )->setLabel( 'Judul HAKI (lengkap)' )->setAttribute( 'placeholder', 'Tulis judul pada HAKI secara lengkap' ) . '</div>'
-					. '<div>' . $form->text( 'nomor_dokumen_haki' )->setLabel( 'Nomor Dokumen / Sertifikat HAKI' )->setAttribute( 'placeholder', 'EC00xxxxxxxx' ) . '</div>'
-					. '</div>'
-					. '<div style="margin-top:1rem">' . $form->file( 'sertifikat_haki' )->setLabel( 'Sertifikat HAKI' )
-						->setHelp( 'PDF, maks 10 MB.' ) . '</div>'
-						. '<div style="margin-top:1rem">' . $form->file( 'bukti_bayar_haki' )->setLabel( 'Bukti Pembayaran Biaya Penerbitan HAKI' )
-						->setHelp( 'Opsional. PDF/gambar, maks 10 MB.' ) . '</div>'
-					) );
+					'<div style="margin-bottom:1rem">' . $build_repeater(
+						'haki',
+						'Daftar HAKI',
+						'Boleh lebih dari satu HAKI — klik "Add New" untuk menambah baris.',
+						array(
+							array( 'text', 'judul', 'Judul HAKI (lengkap)', 'Tulis judul pada HAKI secara lengkap' ),
+							array( 'text', 'nomor_dokumen', 'Nomor Dokumen / Sertifikat', 'EC00xxxxxxxx' ),
+							array( 'select', 'kategori_haki_id', 'Kategori HAKI' ),
+							array( 'file', 'sertifikat_haki', 'Sertifikat HAKI (1 file)' ),
+							array( 'file', 'bukti_bayar_haki', 'Bukti Bayar Penerbitan (opsional)' ),
+						)
+					) . '</div>'
+					. itsi_reward_items_note( 'haki', $post_id )
+				) );
 
 				/* ─── TAB 5: Seminar ─── */
 				$tabs->tab( 'Seminar', 'dashicons-megaphone', array(
-					'<div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">'
-					. '<div>' . $form->text( 'penyelenggara_seminar' )->setLabel( 'Penyelenggara Seminar' )->setAttribute( 'placeholder', 'Nama penyelenggara' ) . '</div>'
-					. '<div>' . $form->text( 'judul_paper_seminar' )->setLabel( 'Judul Paper Seminar' )->setAttribute( 'placeholder', 'Judul paper/makalah' ) . '</div>'
-					. '</div>'
-					. '<div style="margin-top:1rem">' . $form->file( 'sertifikat_pemateri' )->setLabel( 'Sertifikat sebagai Pemateri Seminar' )
-						->setHelp( 'PDF, maks 10 MB.' ) . '</div>'
-					. '<div style="margin-top:1rem">' . $form->file( 'dokumentasi_seminar' )->setLabel( 'Dokumentasi Seminar' )
-						->setHelp( 'PDF/gambar, maks 10 MB.' ) . '</div>'
+					'<div style="margin-bottom:1rem">' . $build_repeater(
+						'seminar',
+						'Daftar Seminar',
+						'Opsional. Boleh lebih dari satu seminar — klik "Add New" untuk menambah baris.',
+						array(
+							array( 'text', 'penyelenggara', 'Penyelenggara Seminar', 'Nama penyelenggara' ),
+							array( 'text', 'judul_paper', 'Judul Paper Seminar', 'Judul paper/makalah' ),
+							array( 'select', 'kategori_seminar_id', 'Kategori Seminar' ),
+							array( 'file', 'sertifikat_pemateri', 'Sertifikat sebagai Pemateri (1 file)' ),
+							array( 'file', 'dokumentasi_seminar', 'Dokumentasi Seminar (1 file)' ),
+						)
+					) . '</div>'
+					. itsi_reward_items_note( 'seminar', $post_id )
 				) );
 
 				$tabs->layoutLeftEnclosed()->render();
@@ -147,63 +197,198 @@ add_action( 'typerocket_loaded', function () {
 } );
 
 /* ════════════════════════════════════════════════════════════
- *  ARTIKEL ITEMS — banyak artikel per pengajuan (repeater)
- *  + kompatibilitas data lama (satu artikel di meta datar)
+ *  SECTION ITEMS — banyak baris per seksi (artikel/buku/haki/seminar)
+ *  + kompatibilitas data lama (satu baris di meta datar)
  * ════════════════════════════════════════════════════════════ */
 
-/** Batas jumlah artikel dalam satu pengajuan. */
-function itsi_reward_max_artikel(): int {
+/**
+ * Konfigurasi tiap seksi karya: meta penyimpan array, taxonomy kategori, peta
+ * teks (key baris => meta datar lama), daftar file, dan status wajib.
+ *
+ * @return array<string,array>
+ */
+function itsi_reward_sections(): array {
+	static $cfg = null;
+	if ( is_array( $cfg ) ) {
+		return $cfg;
+	}
+
+	$cfg = array(
+		'artikel' => array(
+			'label'          => 'Artikel / Jurnal',
+			'meta'           => 'artikel_items',
+			'taxonomy'       => 'kategori_jurnal',
+			'text'           => array(
+				'judul' => 'judul_artikel',
+				'url'   => 'url_artikel',
+			),
+			'title_key'      => 'judul',
+			'required_text'  => array( 'judul' => 'Judul artikel', 'url' => 'URL artikel' ),
+			'files'          => array( 'file_artikel', 'file_proposal_artikel', 'bukti_bayar' ),
+			'required_files' => array( 'file_artikel', 'file_proposal_artikel' ),
+			'file_labels'    => array(
+				'file_artikel'          => 'File Artikel',
+				'file_proposal_artikel' => 'File Proposal',
+				'bukti_bayar'           => 'Bukti Bayar',
+			),
+			'slots'          => array(
+				'file_artikel'          => 'artikel',
+				'file_proposal_artikel' => 'proposal',
+				'bukti_bayar'           => 'bukti',
+			),
+			'required'       => true,
+		),
+		'buku'    => array(
+			'label'          => 'Buku',
+			'meta'           => 'buku_items',
+			'taxonomy'       => 'kategori_buku',
+			'text'           => array(
+				'judul' => 'judul_buku',
+				'url'   => 'url_buku',
+			),
+			'title_key'      => 'judul',
+			'required_text'  => array( 'judul' => 'Judul buku', 'url' => 'URL buku' ),
+			'files'          => array( 'cover_depan_buku', 'halaman_isbn', 'bukti_bayar_buku' ),
+			'required_files' => array( 'cover_depan_buku', 'halaman_isbn' ),
+			'file_labels'    => array(
+				'cover_depan_buku' => 'Cover Depan Buku',
+				'halaman_isbn'     => 'Halaman ISBN',
+				'bukti_bayar_buku' => 'Bukti Bayar Penerbitan',
+			),
+			'slots'          => array(
+				'cover_depan_buku' => 'cover',
+				'halaman_isbn'     => 'isbn',
+				'bukti_bayar_buku' => 'bukti',
+			),
+			'required'       => true,
+		),
+		'haki'    => array(
+			'label'          => 'HAKI',
+			'meta'           => 'haki_items',
+			'taxonomy'       => 'kategori_haki',
+			'text'           => array(
+				'judul'          => 'judul_haki',
+				'nomor_dokumen'  => 'nomor_dokumen_haki',
+			),
+			'title_key'      => 'judul',
+			'required_text'  => array( 'judul' => 'Judul HAKI', 'nomor_dokumen' => 'Nomor dokumen/sertifikat HAKI' ),
+			'files'          => array( 'sertifikat_haki', 'bukti_bayar_haki' ),
+			'required_files' => array( 'sertifikat_haki' ),
+			'file_labels'    => array(
+				'sertifikat_haki'  => 'Sertifikat HAKI',
+				'bukti_bayar_haki' => 'Bukti Bayar Penerbitan',
+			),
+			'slots'          => array(
+				'sertifikat_haki'  => 'sertifikat',
+				'bukti_bayar_haki' => 'bukti',
+			),
+			'required'       => true,
+		),
+		'seminar' => array(
+			'label'          => 'Seminar',
+			'meta'           => 'seminar_items',
+			'taxonomy'       => 'kategori_seminar',
+			'text'           => array(
+				'penyelenggara' => 'penyelenggara_seminar',
+				'judul_paper'   => 'judul_paper_seminar',
+			),
+			'title_key'      => 'judul_paper',
+			'required_text'  => array(),
+			'files'          => array( 'sertifikat_pemateri', 'dokumentasi_seminar' ),
+			'required_files' => array(),
+			'file_labels'    => array(
+				'sertifikat_pemateri' => 'Sertifikat Pemateri',
+				'dokumentasi_seminar' => 'Dokumentasi Seminar',
+			),
+			'slots'          => array(
+				'sertifikat_pemateri' => 'sertifikat',
+				'dokumentasi_seminar' => 'dokumentasi',
+			),
+			'required'       => false,
+		),
+	);
+
+	return $cfg;
+}
+
+/** Konfigurasi satu seksi (atau array kosong bila jenis tidak dikenal). */
+function itsi_reward_section( string $kind ): array {
+	$all = itsi_reward_sections();
+	return $all[ $kind ] ?? array();
+}
+
+/** Daftar jenis seksi yang dikenal. */
+function itsi_reward_section_kinds(): array {
+	return array_keys( itsi_reward_sections() );
+}
+
+/** Batas jumlah baris per seksi dalam satu pengajuan. */
+function itsi_reward_max_items(): int {
 	return 10;
 }
 
-/** Key file yang menempel pada tiap baris artikel. */
+/** Alias lama (dipakai receiver & wizard artikel). */
+function itsi_reward_max_artikel(): int {
+	return itsi_reward_max_items();
+}
+
+/** Key file milik satu seksi. */
+function itsi_reward_file_keys( string $kind ): array {
+	$cfg = itsi_reward_section( $kind );
+	return $cfg['files'] ?? array();
+}
+
+/** Alias lama: key file seksi artikel. */
 function itsi_reward_artikel_file_keys(): array {
-	return array( 'file_artikel', 'file_proposal_artikel', 'bukti_bayar' );
+	return itsi_reward_file_keys( 'artikel' );
 }
 
 /**
- * Normalisasi satu baris artikel ke bentuk baku.
+ * Normalisasi satu baris seksi ke bentuk baku.
  *
- * @param mixed $raw Baris dari meta `artikel_items` / hasil normalisasi.
- * @return array{judul:string,url:string,kategori_jurnal_id:int,kategori_jurnal_name:string,file_artikel:int[],file_proposal_artikel:int[],bukti_bayar:int[]}
+ * Teks di-sanitize sesuai peta config, kategori di-resolve ke term (nama ikut
+ * disimpan untuk tampilan), dan setiap file dinormalisasi menjadi array ID.
  */
-function itsi_reward_normalize_artikel_item( $raw ): array {
+function itsi_reward_normalize_item( string $kind, $raw ): array {
+	$cfg = itsi_reward_section( $kind );
 	$raw = is_array( $raw ) ? $raw : array();
+	$item = array();
 
-	$judul = isset( $raw['judul'] ) && is_string( $raw['judul'] ) ? sanitize_text_field( $raw['judul'] ) : '';
-	$url   = isset( $raw['url'] ) && is_string( $raw['url'] ) ? esc_url_raw( $raw['url'] ) : '';
+	foreach ( (array) ( $cfg['text'] ?? array() ) as $item_key => $legacy_key ) {
+		$value = isset( $raw[ $item_key ] ) && is_string( $raw[ $item_key ] ) ? $raw[ $item_key ] : '';
+		$item[ $item_key ] = ( 'url' === $item_key ) ? esc_url_raw( $value ) : sanitize_text_field( $value );
+	}
 
-	$term_id = isset( $raw['kategori_jurnal_id'] ) ? absint( $raw['kategori_jurnal_id'] ) : 0;
+	$tax     = (string) ( $cfg['taxonomy'] ?? '' );
+	$term_id = isset( $raw[ $tax . '_id' ] ) ? absint( $raw[ $tax . '_id' ] ) : 0;
 	$nama    = '';
-	if ( $term_id > 0 ) {
-		$term = get_term( $term_id, 'kategori_jurnal' );
+	if ( $term_id > 0 && '' !== $tax ) {
+		$term = get_term( $term_id, $tax );
 		if ( $term && ! is_wp_error( $term ) ) {
 			$nama = (string) $term->name;
 		} else {
 			$term_id = 0;
 		}
 	}
+	$item[ $tax . '_id' ]   = $term_id;
+	$item[ $tax . '_name' ] = $nama;
 
-	$item = array(
-		'judul'                 => $judul,
-		'url'                   => $url,
-		'kategori_jurnal_id'    => $term_id,
-		'kategori_jurnal_name'  => $nama,
-	);
-
-	foreach ( itsi_reward_artikel_file_keys() as $key ) {
+	foreach ( itsi_reward_file_keys( $kind ) as $key ) {
 		$item[ $key ] = isset( $raw[ $key ] ) ? itsi_reward_attachment_ids( $raw[ $key ] ) : array();
 	}
 
 	return $item;
 }
 
-/** Baris artikel dianggap kosong bila tak ada judul, URL, maupun file. */
-function itsi_reward_artikel_item_is_empty( array $item ): bool {
-	if ( '' !== (string) ( $item['judul'] ?? '' ) || '' !== (string) ( $item['url'] ?? '' ) ) {
-		return false;
+/** Baris dianggap kosong bila tak ada teks terisi dan tak ada file. */
+function itsi_reward_item_is_empty( string $kind, array $item ): bool {
+	$cfg = itsi_reward_section( $kind );
+	foreach ( array_keys( (array) ( $cfg['text'] ?? array() ) ) as $item_key ) {
+		if ( '' !== (string) ( $item[ $item_key ] ?? '' ) ) {
+			return false;
+		}
 	}
-	foreach ( itsi_reward_artikel_file_keys() as $key ) {
+	foreach ( itsi_reward_file_keys( $kind ) as $key ) {
 		if ( ! empty( $item[ $key ] ) ) {
 			return false;
 		}
@@ -211,45 +396,62 @@ function itsi_reward_artikel_item_is_empty( array $item ): bool {
 	return true;
 }
 
-/**
- * Baca seluruh artikel sebuah pengajuan.
- *
- * Sumber utama meta `artikel_items` (array multi-baris). Bila kosong → data lama
- * (meta datar judul_artikel/url_artikel/file_* + term kategori_jurnal) dibungkus
- * menjadi SATU baris. Data lama tidak dimigrasi/diubah agar tetap utuh.
- */
-function itsi_reward_get_artikel_items( int $post_id ): array {
-	$raw   = get_post_meta( $post_id, 'artikel_items', true );
-	$items = array();
+/** Judul tampilan satu baris (seminar: judul paper, fallback penyelenggara). */
+function itsi_reward_item_title( string $kind, array $item, int $index = 0 ): string {
+	$cfg = itsi_reward_section( $kind );
+	$key = (string) ( $cfg['title_key'] ?? 'judul' );
+	$out = trim( (string) ( $item[ $key ] ?? '' ) );
+	if ( '' === $out && 'seminar' === $kind ) {
+		$out = trim( (string) ( $item['penyelenggara'] ?? '' ) );
+	}
+	if ( '' === $out ) {
+		$out = ( $cfg['label'] ?? ucfirst( $kind ) ) . ' #' . ( $index + 1 );
+	}
+	return $out;
+}
 
+/**
+ * Baca seluruh baris satu seksi.
+ *
+ * Sumber utama meta array (`artikel_items`, `buku_items`, `haki_items`,
+ * `seminar_items`). Bila kosong → data lama (meta datar + term kategori)
+ * dibungkus menjadi SATU baris. Data lama tidak diubah.
+ */
+function itsi_reward_get_items( string $kind, int $post_id ): array {
+	$cfg = itsi_reward_section( $kind );
+	if ( empty( $cfg ) ) {
+		return array();
+	}
+
+	$items = array();
+	$raw   = get_post_meta( $post_id, (string) $cfg['meta'], true );
 	if ( is_array( $raw ) ) {
 		foreach ( $raw as $row ) {
-			$item = itsi_reward_normalize_artikel_item( $row );
-			if ( itsi_reward_artikel_item_is_empty( $item ) ) {
+			$item = itsi_reward_normalize_item( $kind, $row );
+			if ( itsi_reward_item_is_empty( $kind, $item ) ) {
 				continue;
 			}
 			$items[] = $item;
 		}
 	}
-
 	if ( ! empty( $items ) ) {
 		return $items;
 	}
 
-	// ── Fallback data lama (satu artikel) ──
-	$terms = wp_get_post_terms( $post_id, 'kategori_jurnal', array( 'fields' => 'ids' ) );
-	$legacy = itsi_reward_normalize_artikel_item(
-		array(
-			'judul'                 => (string) get_post_meta( $post_id, 'judul_artikel', true ),
-			'url'                   => (string) get_post_meta( $post_id, 'url_artikel', true ),
-			'kategori_jurnal_id'    => is_array( $terms ) ? (int) ( $terms[0] ?? 0 ) : 0,
-			'file_artikel'          => itsi_reward_read_file_meta( $post_id, 'file_artikel' ),
-			'file_proposal_artikel' => itsi_reward_read_file_meta( $post_id, 'file_proposal_artikel' ),
-			'bukti_bayar'           => itsi_reward_read_file_meta( $post_id, 'bukti_bayar' ),
-		)
-	);
+	// ── Fallback data lama (satu baris di meta datar) ──
+	$tax   = (string) $cfg['taxonomy'];
+	$terms = wp_get_post_terms( $post_id, $tax, array( 'fields' => 'ids' ) );
 
-	if ( ! itsi_reward_artikel_item_is_empty( $legacy ) ) {
+	$legacy_raw = array( $tax . '_id' => is_array( $terms ) ? (int) ( $terms[0] ?? 0 ) : 0 );
+	foreach ( (array) $cfg['text'] as $item_key => $legacy_key ) {
+		$legacy_raw[ $item_key ] = (string) get_post_meta( $post_id, $legacy_key, true );
+	}
+	foreach ( itsi_reward_file_keys( $kind ) as $key ) {
+		$legacy_raw[ $key ] = itsi_reward_read_file_meta( $post_id, $key );
+	}
+
+	$legacy = itsi_reward_normalize_item( $kind, $legacy_raw );
+	if ( ! itsi_reward_item_is_empty( $kind, $legacy ) ) {
 		$items[] = $legacy;
 	}
 
@@ -257,51 +459,51 @@ function itsi_reward_get_artikel_items( int $post_id ): array {
 }
 
 /**
- * Simpan seluruh artikel + sinkronkan meta datar (baris pertama) & taxonomy.
- *
- * @param array $items Daftar baris (boleh mentah; dinormalisasi di sini).
+ * Simpan seluruh baris satu seksi + sinkronkan meta datar (baris pertama) dan
+ * seluruh kategori dari semua baris sebagai term.
  */
-function itsi_reward_set_artikel_items( int $post_id, array $items ): void {
+function itsi_reward_set_items( string $kind, int $post_id, array $items ): void {
+	$cfg = itsi_reward_section( $kind );
+	if ( empty( $cfg ) ) {
+		return;
+	}
+
 	$clean = array();
 	foreach ( $items as $row ) {
-		$item = itsi_reward_normalize_artikel_item( $row );
-		if ( itsi_reward_artikel_item_is_empty( $item ) ) {
+		$item = itsi_reward_normalize_item( $kind, $row );
+		if ( itsi_reward_item_is_empty( $kind, $item ) ) {
 			continue;
 		}
 		$clean[] = $item;
-		if ( count( $clean ) >= itsi_reward_max_artikel() ) {
+		if ( count( $clean ) >= itsi_reward_max_items() ) {
 			break;
 		}
 	}
 
 	if ( empty( $clean ) ) {
-		delete_post_meta( $post_id, 'artikel_items' );
+		delete_post_meta( $post_id, (string) $cfg['meta'] );
 	} else {
-		update_post_meta( $post_id, 'artikel_items', $clean );
+		update_post_meta( $post_id, (string) $cfg['meta'], $clean );
 	}
 
-	itsi_reward_sync_artikel_legacy( $post_id, $clean );
+	itsi_reward_sync_legacy( $kind, $post_id, $clean );
 }
 
-/**
- * Sinkron meta datar (dibaca laporan/PDF/REST lama) dari baris pertama, dan
- * pasang SEMUA kategori jurnal dari seluruh baris sebagai term post.
- */
-function itsi_reward_sync_artikel_legacy( int $post_id, array $items ): void {
+/** Sinkron meta datar (dibaca laporan/PDF/REST lama) dari baris pertama + term. */
+function itsi_reward_sync_legacy( string $kind, int $post_id, array $items ): void {
+	$cfg   = itsi_reward_section( $kind );
 	$first = $items[0] ?? array();
 
-	// Teks & URL baris pertama → meta lama.
-	foreach ( array( 'judul_artikel' => 'judul', 'url_artikel' => 'url' ) as $meta_key => $item_key ) {
+	foreach ( (array) ( $cfg['text'] ?? array() ) as $item_key => $legacy_key ) {
 		$value = (string) ( $first[ $item_key ] ?? '' );
 		if ( '' !== $value ) {
-			update_post_meta( $post_id, $meta_key, $value );
+			update_post_meta( $post_id, $legacy_key, $value );
 		} else {
-			delete_post_meta( $post_id, $meta_key );
+			delete_post_meta( $post_id, $legacy_key );
 		}
 	}
 
-	// File baris pertama → pola lama (single int + _ids array).
-	foreach ( itsi_reward_artikel_file_keys() as $key ) {
+	foreach ( itsi_reward_file_keys( $kind ) as $key ) {
 		$ids = $first[ $key ] ?? array();
 		if ( ! empty( $ids ) ) {
 			itsi_reward_write_file_meta( $post_id, $key, $ids );
@@ -311,61 +513,54 @@ function itsi_reward_sync_artikel_legacy( int $post_id, array $items ): void {
 		}
 	}
 
-	// Semua kategori jurnal dari seluruh baris.
+	$tax      = (string) $cfg['taxonomy'];
 	$term_ids = array();
 	foreach ( $items as $item ) {
-		$tid = (int) ( $item['kategori_jurnal_id'] ?? 0 );
+		$tid = (int) ( $item[ $tax . '_id' ] ?? 0 );
 		if ( $tid > 0 ) {
 			$term_ids[] = $tid;
 		}
 	}
-	$term_ids = array_values( array_unique( $term_ids ) );
-	wp_set_object_terms( $post_id, $term_ids, 'kategori_jurnal' );
+	wp_set_object_terms( $post_id, array_values( array_unique( $term_ids ) ), $tax );
 }
 
-/**
- * Bentuk data artikel untuk REST (file → URL, kategori → nama).
- */
-function itsi_reward_artikel_items_rest( int $post_id ): array {
+/** Bentuk data satu seksi untuk REST (file → URL, kategori → nama). */
+function itsi_reward_items_rest( string $kind, int $post_id ): array {
+	$cfg = itsi_reward_section( $kind );
+	$tax = (string) ( $cfg['taxonomy'] ?? '' );
 	$out = array();
-	foreach ( itsi_reward_get_artikel_items( $post_id ) as $item ) {
-		$row = array(
-			'judul'                => $item['judul'],
-			'url'                  => $item['url'],
-			'kategori_jurnal_id'   => (int) $item['kategori_jurnal_id'],
-			'kategori_jurnal_name' => $item['kategori_jurnal_name'],
-		);
-		foreach ( itsi_reward_artikel_file_keys() as $key ) {
+
+	foreach ( itsi_reward_get_items( $kind, $post_id ) as $item ) {
+		$row = array();
+		foreach ( array_keys( (array) ( $cfg['text'] ?? array() ) ) as $item_key ) {
+			$row[ $item_key ] = (string) ( $item[ $item_key ] ?? '' );
+		}
+		$row[ $tax . '_id' ]   = (int) ( $item[ $tax . '_id' ] ?? 0 );
+		$row[ $tax . '_name' ] = (string) ( $item[ $tax . '_name' ] ?? '' );
+		foreach ( itsi_reward_file_keys( $kind ) as $key ) {
 			$row[ $key ] = itsi_reward_attachment_urls( $item[ $key ] );
 		}
 		$out[] = $row;
 	}
+
 	return $out;
 }
 
-/**
- * Catatan read-only di tab Artikel/Jurnal: daftar file tiap baris, supaya admin
- * bisa verifikasi tanpa membuka form publik.
- */
-function itsi_reward_artikel_files_note( int $post_id ): string {
-	$items = itsi_reward_get_artikel_items( $post_id );
-	if ( empty( $items ) ) {
+/** Catatan read-only di tab metabox: daftar file tiap baris. */
+function itsi_reward_items_note( string $kind, int $post_id ): string {
+	$cfg   = itsi_reward_section( $kind );
+	$items = itsi_reward_get_items( $kind, $post_id );
+	if ( empty( $items ) || empty( $cfg ) ) {
 		return '';
 	}
-
-	$labels = array(
-		'file_artikel'          => 'File Artikel',
-		'file_proposal_artikel' => 'File Proposal',
-		'bukti_bayar'           => 'Bukti Bayar',
-	);
 
 	$html  = '<div style="margin-top:1rem;padding:12px 14px;background:#f6f7f7;border:1px solid #dcdcde;border-radius:4px">';
 	$html .= '<strong style="display:block;margin-bottom:8px">File tersimpan</strong>';
 	$html .= '<ol style="margin:0;padding-left:20px">';
 	foreach ( $items as $i => $item ) {
 		$html .= '<li style="margin-bottom:8px">';
-		$html .= '<div style="font-weight:600">' . esc_html( '' !== $item['judul'] ? $item['judul'] : 'Artikel #' . ( $i + 1 ) ) . '</div>';
-		foreach ( $labels as $key => $label ) {
+		$html .= '<div style="font-weight:600">' . esc_html( itsi_reward_item_title( $kind, $item, (int) $i ) ) . '</div>';
+		foreach ( (array) $cfg['file_labels'] as $key => $label ) {
 			$urls = itsi_reward_attachment_urls( $item[ $key ] ?? array() );
 			if ( empty( $urls ) ) {
 				$html .= '<div style="font-size:12px;color:#646970">' . esc_html( $label ) . ': —</div>';
@@ -385,56 +580,99 @@ function itsi_reward_artikel_files_note( int $post_id ): string {
 }
 
 /**
- * Simpan dari metabox: TypeRocket menulis ulang `artikel_items` (file = 1 ID).
- * Ambil snapshot sebelum save, lalu gabungkan kembali file multi-baris:
- *  - field file kosong / tidak berubah  → pertahankan daftar file lama
- *  - admin memilih file baru            → ganti daftar file baris tersebut
+ * Simpan dari metabox. TypeRocket menulis ulang meta array tiap seksi dengan
+ * file = 1 ID (dan `null` bila baris punya banyak file, karena file() men-cast
+ * array). Snapshot diambil sebelum save, lalu file digabung per indeks:
+ *  - field kosong / sama dengan file lama → pertahankan daftar file lama
+ *  - admin memilih file baru               → ganti daftar file baris tersebut
  */
-add_action( 'save_post_reward_jurnal', 'itsi_reward_capture_artikel_items', 1, 1 );
-function itsi_reward_capture_artikel_items( $post_id ): void {
+add_action( 'save_post_reward_jurnal', 'itsi_reward_capture_items', 1, 1 );
+function itsi_reward_capture_items( $post_id ): void {
 	if ( ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) || wp_is_post_autosave( $post_id ) || wp_is_post_revision( $post_id ) ) {
 		return;
 	}
-	// TypeRocket mengirim field sebagai tr[artikel_items] (bukan artikel_items).
-	if ( ! isset( $_POST['tr']['artikel_items'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce ditangani TypeRocket.
+	if ( ! isset( $_POST['tr'] ) || ! is_array( $_POST['tr'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce ditangani TypeRocket.
 		return;
 	}
-	if ( ! isset( $GLOBALS['itsi_reward_artikel_before'] ) || ! is_array( $GLOBALS['itsi_reward_artikel_before'] ) ) {
-		$GLOBALS['itsi_reward_artikel_before'] = array();
+	if ( ! isset( $GLOBALS['itsi_reward_items_before'] ) || ! is_array( $GLOBALS['itsi_reward_items_before'] ) ) {
+		$GLOBALS['itsi_reward_items_before'] = array();
 	}
-	$GLOBALS['itsi_reward_artikel_before'][ (int) $post_id ] = itsi_reward_get_artikel_items( (int) $post_id );
+	foreach ( itsi_reward_section_kinds() as $kind ) {
+		$cfg = itsi_reward_section( $kind );
+		if ( ! isset( $_POST['tr'][ $cfg['meta'] ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
+			continue;
+		}
+		$GLOBALS['itsi_reward_items_before'][ (int) $post_id ][ $kind ] = itsi_reward_get_items( $kind, (int) $post_id );
+	}
 }
 
-add_action( 'save_post_reward_jurnal', 'itsi_reward_sync_artikel_items_from_metabox', 20, 1 );
-function itsi_reward_sync_artikel_items_from_metabox( $post_id ): void {
+add_action( 'save_post_reward_jurnal', 'itsi_reward_sync_items_from_metabox', 20, 1 );
+function itsi_reward_sync_items_from_metabox( $post_id ): void {
 	if ( ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) || wp_is_post_autosave( $post_id ) || wp_is_post_revision( $post_id ) ) {
 		return;
 	}
-	if ( ! isset( $_POST['tr']['artikel_items'] ) || ! is_array( $_POST['tr']['artikel_items'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
+	if ( ! isset( $_POST['tr'] ) || ! is_array( $_POST['tr'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		return;
 	}
 
-	$before = $GLOBALS['itsi_reward_artikel_before'][ (int) $post_id ] ?? array();
-	$rows   = get_post_meta( (int) $post_id, 'artikel_items', true );
-	$rows   = is_array( $rows ) ? $rows : array();
+	foreach ( itsi_reward_section_kinds() as $kind ) {
+		$cfg = itsi_reward_section( $kind );
+		if ( ! isset( $_POST['tr'][ $cfg['meta'] ] ) || ! is_array( $_POST['tr'][ $cfg['meta'] ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
+			continue;
+		}
 
-	foreach ( $rows as $i => $row ) {
-		$row  = is_array( $row ) ? $row : array();
-		$prev = is_array( $before[ $i ] ?? null ) ? $before[ $i ] : array();
+		$before = $GLOBALS['itsi_reward_items_before'][ (int) $post_id ][ $kind ] ?? array();
+		$rows   = get_post_meta( (int) $post_id, (string) $cfg['meta'], true );
+		$rows   = is_array( $rows ) ? $rows : array();
 
-		foreach ( itsi_reward_artikel_file_keys() as $key ) {
-			$new = isset( $row[ $key ] ) ? itsi_reward_attachment_ids( $row[ $key ] ) : array();
-			$old = isset( $prev[ $key ] ) ? $prev[ $key ] : array();
+		foreach ( $rows as $i => $row ) {
+			$row  = is_array( $row ) ? $row : array();
+			$prev = is_array( $before[ $i ] ?? null ) ? $before[ $i ] : array();
 
-			if ( empty( $new ) || ( ! empty( $old ) && (int) $new[0] === (int) $old[0] ) ) {
-				$rows[ $i ][ $key ] = $old; // tidak diganti → jangan hilangkan multi-file.
-			} else {
-				$rows[ $i ][ $key ] = $new;
+			foreach ( itsi_reward_file_keys( $kind ) as $key ) {
+				$new = isset( $row[ $key ] ) ? itsi_reward_attachment_ids( $row[ $key ] ) : array();
+				$old = isset( $prev[ $key ] ) ? $prev[ $key ] : array();
+
+				if ( empty( $new ) || ( ! empty( $old ) && (int) $new[0] === (int) $old[0] ) ) {
+					$rows[ $i ][ $key ] = $old;
+				} else {
+					$rows[ $i ][ $key ] = $new;
+				}
 			}
 		}
-	}
 
-	itsi_reward_set_artikel_items( (int) $post_id, $rows );
+		itsi_reward_set_items( $kind, (int) $post_id, $rows );
+	}
+}
+
+/* ── Wrapper lama (nama fungsi artikel dipakai laporan & detail SPA) ── */
+
+function itsi_reward_normalize_artikel_item( $raw ): array {
+	return itsi_reward_normalize_item( 'artikel', $raw );
+}
+
+function itsi_reward_artikel_item_is_empty( array $item ): bool {
+	return itsi_reward_item_is_empty( 'artikel', $item );
+}
+
+function itsi_reward_get_artikel_items( int $post_id ): array {
+	return itsi_reward_get_items( 'artikel', $post_id );
+}
+
+function itsi_reward_set_artikel_items( int $post_id, array $items ): void {
+	itsi_reward_set_items( 'artikel', $post_id, $items );
+}
+
+function itsi_reward_sync_artikel_legacy( int $post_id, array $items ): void {
+	itsi_reward_sync_legacy( 'artikel', $post_id, $items );
+}
+
+function itsi_reward_artikel_items_rest( int $post_id ): array {
+	return itsi_reward_items_rest( 'artikel', $post_id );
+}
+
+function itsi_reward_artikel_files_note( int $post_id ): string {
+	return itsi_reward_items_note( 'artikel', $post_id );
 }
 
 /* ════════════════════════════════════════════════════════════
@@ -503,12 +741,16 @@ function itsi_reward_register_rest_fields() {
 		) );
 	}
 
-	// Artikel / Jurnal multi-baris (repeater). Data lama (satu artikel di meta
-	// datar) otomatis dibungkus menjadi satu baris oleh itsi_reward_get_artikel_items().
-	register_rest_field( 'reward_jurnal', 'artikel_items', array(
-		'get_callback' => fn( $post ) => itsi_reward_artikel_items_rest( (int) $post['id'] ),
-		'schema'       => array( 'type' => 'array', 'description' => 'Daftar artikel/jurnal (multi-baris, file = URL)', 'context' => array( 'view', 'edit' ) ),
-	) );
+	// Data multi-baris tiap seksi (repeater). Data lama (satu baris di meta
+	// datar) otomatis dibungkus menjadi satu baris oleh itsi_reward_get_items().
+	foreach ( itsi_reward_sections() as $kind => $section_cfg ) {
+		$field  = str_replace( '_items', '', (string) $section_cfg['meta'] ) . '_items';
+		$label  = (string) $section_cfg['label'];
+		register_rest_field( 'reward_jurnal', $field, array(
+			'get_callback' => fn( $post ) => itsi_reward_items_rest( $kind, (int) $post['id'] ),
+			'schema'       => array( 'type' => 'array', 'description' => 'Daftar ' . $label . ' (multi-baris, file = URL)', 'context' => array( 'view', 'edit' ) ),
+		) );
+	}
 
 	// Kategori reward = taxonomy (dinamis). Expose nama term untuk tampilan SPA.
 	$reward_taxonomies = array(
