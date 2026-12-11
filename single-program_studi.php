@@ -339,13 +339,30 @@ $itsi_normalize_nested_repeater = function ( array $rows, array $map ) use ( $it
         // 1) normalize top-level keys
         $item = [];
         foreach ( $map as $canonical => $aliases ) {
-            if ( $canonical === 'courses' && isset( $row['courses'] ) && is_array( $row['courses'] ) ) {
-                $item['courses'] = $itsi_normalize_repeater( $row['courses'], [
-                    'kode'  => ['kode', 'Kode'],
-                    'name'  => ['name', 'nama', 'nama_mata_kuliah', 'Nama Mata Kuliah'],
-                    'sks'   => ['sks', 'SKS'],
-                    'jenis' => ['jenis', 'Jenis'],
-                ] );
+            if ( $canonical === 'courses' ) {
+                /*
+                 * Nested repeater "Daftar Mata Kuliah" disimpan TypeRocket
+                 * di bawah key slug dari label (Sanitize::underscore), yaitu
+                 * `daftar_mata_kuliah`. Terima semua varian: courses, items,
+                 * daftar_mata_kuliah — termasuk perbedaan kapitalisasi.
+                 */
+                $courses_raw = null;
+                foreach ( $aliases as $alias ) {
+                    foreach ( $row as $rk => $rv ) {
+                        if ( strcasecmp( (string) $rk, (string) $alias ) === 0 && is_array( $rv ) ) {
+                            $courses_raw = $rv;
+                            break 2;
+                        }
+                    }
+                }
+                $item['courses'] = is_array( $courses_raw )
+                    ? $itsi_normalize_repeater( $courses_raw, [
+                        'kode'  => ['kode', 'Kode'],
+                        'name'  => ['name', 'nama', 'nama_mata_kuliah', 'Nama Mata Kuliah'],
+                        'sks'   => ['sks', 'SKS'],
+                        'jenis' => ['jenis', 'Jenis'],
+                    ] )
+                    : array();
             } else {
                 $val = '';
                 foreach ( $aliases as $alias ) {
