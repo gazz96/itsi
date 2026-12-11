@@ -372,6 +372,69 @@ if ( $mk_use_repeater ) {
         'sks'     => ['total_sks', 'Total SKS', 'sks'],
         'courses' => ['daftar_mata_kuliah', 'Daftar Mata Kuliah', 'courses', 'items'],
     ] );
+} else {
+    /*
+     * Fallback data legacy (template read-only, admin tidak berubah):
+     *   1) meta `mata_kuliah`  — daftar flat (semester, kode, nama, sks, jenis)
+     *   2) CPT `mata_kuliah`   — terhubung via meta `mata_kuliah_program_studi`
+     * Baris dikelompokkan per semester agar tampil sama seperti repeater admin.
+     * Bila nanti repeater `mk_semesters` di admin diisi, data repeater
+     * otomatis yang dipakai (fallback hanya aktif saat repeater kosong).
+     */
+    $mk_rows = [];
+    foreach ( $itsi_load_repeater( 'mata_kuliah' ) as $mk_row ) {
+        if ( ! is_array( $mk_row ) ) { continue; }
+        $mk_rows[] = [
+            'no'    => (int) ( $mk_row['semester'] ?? 0 ),
+            'kode'  => (string) ( $mk_row['kode'] ?? '' ),
+            'name'  => (string) ( $mk_row['nama'] ?? ( $mk_row['name'] ?? '' ) ),
+            'sks'   => (int) ( $mk_row['sks'] ?? 0 ),
+            'jenis' => ucfirst( (string) ( $mk_row['jenis'] ?? '' ) ),
+        ];
+    }
+
+    if ( empty( $mk_rows ) ) {
+        $mk_cpt_posts = get_posts( [
+            'post_type'      => 'mata_kuliah',
+            'posts_per_page' => -1,
+            'post_status'    => 'publish',
+            'meta_query'     => [
+                [ 'key' => 'mata_kuliah_program_studi', 'value' => $post_id, 'compare' => '=' ],
+            ],
+        ] );
+        foreach ( $mk_cpt_posts as $mk_post ) {
+            $mk_rows[] = [
+                'no'    => (int) get_post_meta( $mk_post->ID, 'mata_kuliah_semester', true ),
+                'kode'  => (string) get_post_meta( $mk_post->ID, 'mata_kuliah_kode', true ),
+                'name'  => get_the_title( $mk_post ),
+                'sks'   => (int) get_post_meta( $mk_post->ID, 'mata_kuliah_sks', true ),
+                'jenis' => ucfirst( (string) get_post_meta( $mk_post->ID, 'mata_kuliah_jenis', true ) ),
+            ];
+        }
+    }
+
+    if ( ! empty( $mk_rows ) ) {
+        $mk_by_sem = [];
+        foreach ( $mk_rows as $mk_row ) {
+            if ( $mk_row['no'] <= 0 ) { continue; }
+            $mk_by_sem[ $mk_row['no'] ][] = $mk_row;
+        }
+        ksort( $mk_by_sem );
+        foreach ( $mk_by_sem as $mk_no => $mk_courses ) {
+            $mk_semesters_normalized[] = [
+                'no'      => (string) $mk_no,
+                'tipe'    => ( $mk_no % 2 === 1 ) ? 'ganjil' : 'genap',
+                'sks'     => (string) array_sum( array_column( $mk_courses, 'sks' ) ),
+                'courses' => array_map( static fn ( array $c ) => [
+                    'kode'  => $c['kode'],
+                    'name'  => $c['name'],
+                    'sks'   => $c['sks'],
+                    'jenis' => $c['jenis'],
+                ], $mk_courses ),
+            ];
+        }
+        if ( ! empty( $mk_semesters_normalized ) ) { $mk_use_repeater = true; }
+    }
 }
 
 // Make dosen fallback readable too.
